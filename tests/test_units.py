@@ -655,3 +655,31 @@ def test_oversized_forwarded_video_downloads_a_smaller_quality(tmp_path, monkeyp
     assert "480p" in answers[0] and "32.3MB" in answers[0], answers
     # Takrorni aniqlash asl videoning file_unique_id'si bo'yicha qoladi.
     assert queued[0][0] == "file:uniq" and queued[0][1] == "tg-uniq", queued
+
+
+def test_too_big_message_says_why_no_quality_was_used(tmp_path, monkeypatch):
+    """Yangilangandan keyin ham rad etilsa, sababi xabarning o'zidan ko'rinsin."""
+    import asyncio
+    from types import SimpleNamespace
+    from src import bot, config
+
+    async def run(qualities):
+        answers = []
+
+        async def answer(text, **kw):
+            answers.append(text)
+
+        monkeypatch.setattr(config, "TELEGRAM_API_LOCAL", False)
+        monkeypatch.setattr(bot, "_allowed", lambda uid: True)
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=1), chat=SimpleNamespace(id=1),
+            video=_tg_video(int(32.3 * MB), qualities), video_note=None,
+            document=None, caption=None, bot=None, answer=answer)
+        await bot.on_video(message)
+        return answers[0]
+
+    none_given = asyncio.run(run(None))
+    assert "juda katta" in none_given and "sifat bermadi" in none_given, none_given
+    too_big = asyncio.run(run([{"file_id": "q", "file_unique_id": "a", "width": 1,
+                                "height": 720, "codec": "h264", "file_size": 25 * MB}]))
+    assert "1 ta boshqa sifatini berdi" in too_big and "25.0MB" in too_big, too_big

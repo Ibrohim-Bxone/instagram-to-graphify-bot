@@ -350,9 +350,20 @@ async def on_video(message: Message) -> None:
         # so trying anyway only produces an opaque error after a pointless wait.
         alt = _fitting_quality(media, config.CLOUD_FILE_LIMIT)
         if alt is None:
+            # Says which of the two failures this was, so "still too big" after
+            # an update can be told apart from the update never having run.
+            sizes = [s for s in (
+                (q.get("file_size") if isinstance(q, dict) else getattr(q, "file_size", None))
+                for q in getattr(media, "qualities", None) or ()) if isinstance(s, int)]
+            why = (f"Telegram bu videoning {len(sizes)} ta boshqa sifatini berdi, eng kichigi "
+                   f"{_human_size(min(sizes))} — chegaraga sig'madi."
+                   if sizes else "Telegram bu video uchun kichikroq sifat bermadi.")
+            log.info("%s: original %s over the cloud limit; %s",
+                     shortcode, _human_size(size), why)
             return await message.answer(
                 f"❌ Fayl juda katta: {_human_size(size)} "
-                f"(Telegram Bot API chegarasi {_human_size(config.CLOUD_FILE_LIMIT)}).\n\n"
+                f"(Telegram Bot API chegarasi {_human_size(config.CLOUD_FILE_LIMIT)}).\n"
+                f"{why}\n\n"
                 f"Yechimlar:\n"
                 f"• Video linkini tashlang — chegara qo'llanmaydi\n"
                 f"• Yoki .env da <code>TELEGRAM_API_BASE</code> ni o'z Bot API serveringizga "
