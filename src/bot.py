@@ -280,6 +280,41 @@ def _human_size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f}MB"
 
 
+def _fitting_quality(media, limit: int) -> tuple[str, int, str] | None:
+    """The best alternative quality of `media` that the cloud Bot API will serve.
+
+    Telegram stores a video in several qualities and the app shows the size of
+    the one it plays: a 24-second clip read as 4.5MB in the chat while
+    `video.file_size` — the original upload — was 32.3MB, so the bot refused a
+    video the user could see was small. The cloud API caps downloads at 20MB,
+    but each quality has its own file_id and is a playable video — the app
+    switches between them without losing sound — which is all whisper and the
+    frame sampler need. Frames come out at that lower resolution, so small
+    on-screen text reads worse than from the original.
+
+    Highest resolution that fits wins; at equal height h264 is preferred, as
+    the codec every ffmpeg build decodes. A quality without a size is skipped —
+    there is no way to know it fits. aiogram 3.15 predates the `qualities`
+    field and keeps it as raw dicts; newer versions give VideoQuality objects,
+    so both shapes are read.
+
+    Returns (file_id, size, label like "720p"), or None when nothing fits.
+    """
+    def field(q, name):
+        return q.get(name) if isinstance(q, dict) else getattr(q, name, None)
+
+    best = None
+    for q in getattr(media, "qualities", None) or ():
+        file_id, size = field(q, "file_id"), field(q, "file_size")
+        if not file_id or not isinstance(size, int) or size > limit:
+            continue
+        height = field(q, "height") or 0
+        rank = (height, field(q, "codec") == "h264", size)
+        if best is None or rank > best[0]:
+            best = (rank, file_id, size, f"{height}p" if height else "past sifat")
+    return best[1:] if best else None
+
+
 async def _fetch_file(bot: Bot, file_id: str, dest: Path) -> None:
     """Pull a Telegram file to `dest`, whichever Bot API backend is in use.
 
@@ -309,23 +344,33 @@ async def on_video(message: Message) -> None:
     # forwarded channel videos this guard exists for, so an unknown size is not
     # treated as small — the download below reports the limit if it trips.
     size = media.file_size
+    file_id, note = media.file_id, ""
     if not config.TELEGRAM_API_LOCAL and size is not None and size > config.CLOUD_FILE_LIMIT:
         # Checked up front: the cloud Bot API rejects the get_file call itself,
         # so trying anyway only produces an opaque error after a pointless wait.
-        return await message.answer(
-            f"❌ Fayl juda katta: {_human_size(size)} "
-            f"(Telegram Bot API chegarasi {_human_size(config.CLOUD_FILE_LIMIT)}).\n\n"
-            f"Yechimlar:\n"
-            f"• Video linkini tashlang — chegara qo'llanmaydi\n"
-            f"• Yoki .env da <code>TELEGRAM_API_BASE</code> ni o'z Bot API serveringizga "
-            f"yo'naltiring (2GB gacha) — README, \"Katta fayllar\" bo'limi"
-        )
+        alt = _fitting_quality(media, config.CLOUD_FILE_LIMIT)
+        if alt is None:
+            return await message.answer(
+                f"❌ Fayl juda katta: {_human_size(size)} "
+                f"(Telegram Bot API chegarasi {_human_size(config.CLOUD_FILE_LIMIT)}).\n\n"
+                f"Yechimlar:\n"
+                f"• Video linkini tashlang — chegara qo'llanmaydi\n"
+                f"• Yoki .env da <code>TELEGRAM_API_BASE</code> ni o'z Bot API serveringizga "
+                f"yo'naltiring (2GB gacha) — README, \"Katta fayllar\" bo'limi"
+            )
+        # shortcode and the dedup key stay on the original's file_unique_id, so
+        # the same video forwarded again is still recognised whichever copy came down.
+        file_id, alt_size, label = alt
+        note = (f"\nAsl fayl {_human_size(size)} — Bot API chegarasi tufayli "
+                f"{label} sifat olindi ({_human_size(alt_size)}).")
+        log.info("%s: original %s over the cloud limit, fetching %s quality (%s)",
+                 shortcode, _human_size(size), label, _human_size(alt_size))
 
-    status = await message.answer(f"⏳ Fayl qabul qilindi: <code>{shortcode}</code>")
+    status = await message.answer(f"⏳ Fayl qabul qilindi: <code>{shortcode}</code>{note}")
 
     dest = config.MEDIA_DIR / f"{shortcode}.mp4"
     try:
-        await _fetch_file(message.bot, media.file_id, dest)
+        await _fetch_file(message.bot, file_id, dest)
     except Exception as e:
         log.exception("could not fetch file for %s", shortcode)
         hint = ("Fayl 20MB dan katta bo'lishi mumkin — video linkini tashlang, "

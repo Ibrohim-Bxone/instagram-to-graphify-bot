@@ -572,3 +572,86 @@ def test_recent_filters_by_chat(tmp_path, monkeypatch):
     mine = {r["shortcode"] for r in queue_db.recent(10, chat_id=111)}
     assert mine == {"sc-a"}
     assert {r["shortcode"] for r in queue_db.recent(10)} == {"sc-a", "sc-b"}
+
+
+def _tg_video(size, qualities):
+    """Bot API'dan kelgandek Video — aiogram 3.15 `qualities` ni lug'at qilib saqlaydi."""
+    from aiogram.types import Message
+    return Message.model_validate({
+        "message_id": 1, "date": 0, "chat": {"id": 1, "type": "private"},
+        "video": {"file_id": "asl", "file_unique_id": "uniq", "width": 1920,
+                  "height": 1080, "duration": 24, "file_size": size,
+                  "qualities": qualities},
+    }).video
+
+
+MB = 1024 * 1024
+
+
+def test_fitting_quality_takes_highest_resolution_under_limit():
+    from src import bot
+    video = _tg_video(int(32.3 * MB), [
+        {"file_id": "q1080", "file_unique_id": "a", "width": 1920, "height": 1080,
+         "codec": "h264", "file_size": int(30 * MB)},
+        {"file_id": "q720", "file_unique_id": "b", "width": 1280, "height": 720,
+         "codec": "h264", "file_size": int(9 * MB)},
+        {"file_id": "q480", "file_unique_id": "c", "width": 854, "height": 480,
+         "codec": "h264", "file_size": int(4.5 * MB)},
+    ])
+    assert bot._fitting_quality(video, 20 * MB) == ("q720", int(9 * MB), "720p")
+
+
+def test_fitting_quality_prefers_h264_and_skips_unknown_size():
+    from types import SimpleNamespace
+    from src import bot
+    # Yangi aiogram VideoQuality obyektlarini beradi — atribut shakli ham o'qilsin.
+    q = lambda fid, codec, size: SimpleNamespace(
+        file_id=fid, height=720, codec=codec, file_size=size)
+    video = SimpleNamespace(qualities=[
+        q("hevc", "h265", 6 * MB), q("avc", "h264", 8 * MB), q("nosize", "h264", None)])
+    assert bot._fitting_quality(video, 20 * MB)[0] == "avc"
+
+
+def test_fitting_quality_none_when_nothing_fits():
+    from src import bot
+    big = [{"file_id": "q", "file_unique_id": "a", "width": 1, "height": 720,
+            "codec": "h264", "file_size": 25 * MB}]
+    assert bot._fitting_quality(_tg_video(40 * MB, big), 20 * MB) is None
+    assert bot._fitting_quality(_tg_video(40 * MB, None), 20 * MB) is None
+
+
+def test_oversized_forwarded_video_downloads_a_smaller_quality(tmp_path, monkeypatch):
+    """Telegram 4.5MB ko'rsatgan, Bot API esa asl 32.3MB ni bergan video rad etilmasin."""
+    import asyncio
+    from types import SimpleNamespace
+    from src import bot, config, queue_db
+
+    video = _tg_video(int(32.3 * MB), [
+        {"file_id": "q480", "file_unique_id": "c", "width": 854, "height": 480,
+         "codec": "h264", "file_size": int(4.5 * MB)}])
+    answers, fetched, queued = [], [], []
+
+    async def answer(text, **kw):
+        answers.append(text)
+        return SimpleNamespace(message_id=7, edit_text=None)
+
+    async def fake_fetch(_bot, file_id, dest):
+        fetched.append(file_id)
+
+    monkeypatch.setattr(config, "TELEGRAM_API_LOCAL", False)
+    monkeypatch.setattr(config, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr(bot, "_allowed", lambda uid: True)
+    monkeypatch.setattr(bot, "_fetch_file", fake_fetch)
+    monkeypatch.setattr(queue_db, "enqueue", lambda *a, **kw: queued.append(a) or True)
+
+    message = SimpleNamespace(
+        from_user=SimpleNamespace(id=1, username="u", full_name="U"),
+        chat=SimpleNamespace(id=1), video=video, video_note=None, document=None,
+        caption=None, bot=None, answer=answer)
+    asyncio.run(bot.on_video(message))
+
+    assert fetched == ["q480"], fetched
+    assert not any("juda katta" in a for a in answers), answers
+    assert "480p" in answers[0] and "32.3MB" in answers[0], answers
+    # Takrorni aniqlash asl videoning file_unique_id'si bo'yicha qoladi.
+    assert queued[0][0] == "file:uniq" and queued[0][1] == "tg-uniq", queued

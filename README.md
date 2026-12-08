@@ -321,7 +321,9 @@ touches the live Telegram bot's queue.
 ### Limitations
 
 - The Telegram Bot API caps file uploads at 20MB — for larger videos, send the
-  link instead of the file.
+  link instead of the file. When a forwarded video's original is over 20MB but
+  Telegram also keeps a smaller quality of it (the size the app shows is that
+  one), the bot downloads the largest quality that fits and says so.
 - If Instagram/YouTube requires login, set `YTDLP_COOKIES_FROM_BROWSER` (with a
   burner account).
 - On 8GB-VRAM cards, whisper and the LLM don't fully fit together — they run
@@ -622,7 +624,9 @@ Telegram navbatiga aralashmaydi.
 ### Cheklovlar
 
 - Telegram Bot API fayl yuklashni 20MB bilan cheklaydi — kattaroq video bo'lsa,
-  faylni emas, linkini tashlang.
+  faylni emas, linkini tashlang. Forward qilingan videoning asli 20MB dan katta,
+  lekin Telegram'da uning kichikroq sifati ham bo'lsa (ilova ko'rsatadigan hajm —
+  o'sha), bot sig'adigan eng yuqori sifatni yuklaydi va buni xabarda aytadi.
 - Instagram/YouTube login talab qilsa, `YTDLP_COOKIES_FROM_BROWSER` ni sozlang
   (burner akkaunt bilan).
 - 8GB VRAM'li kartalarda whisper va LLM bir vaqtda to'liq sig'maydi — ketma-ket
